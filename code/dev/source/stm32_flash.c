@@ -40,12 +40,27 @@ uint8_t UserDataToFlash(uint32_t dwOffsetAdrr,u8 *vpDataBuff, uint32_t dwLength)
    // pdyDataBuff = vpDataBuff;
 
     dwWriteAdrr = dwOffsetAdrr+ SAVE_FLASH_ADDR;
-    while(dwLength --)
+    /* P1-2: dwLength is a BYTE count. Each iteration consumes 2 source bytes
+       and programs one half-word, so the old "while(dwLength--)" read
+       2*dwLength bytes (48-byte over-read for the 48-byte parameter struct).
+       Step by 2 bytes instead: only dwLength source bytes are read, and Flash
+       bytes [0..dwLength-1] stay byte-for-byte identical to the old layout,
+       so FlashToUserData (byte-wise read-back) returns the same parameters.
+       Bytes beyond dwLength remain erased (0xFF) and are never read back.
+       SAVE_FLASH_ADDR, offsets and erase flow are unchanged. */
+    while(dwLength >= 2)
     {
       FlashData=*(vpDataBuff++);
       FlashData|=*(vpDataBuff++)<<8;
       FLASH_ProgramHalfWord(dwWriteAdrr, FlashData);
       dwWriteAdrr += 2;
+      dwLength -= 2;
+    }
+    if(dwLength != 0)
+    {
+      /* Odd trailing byte: low byte = data, high byte = 0xFF (erased state) */
+      FlashData = (uint16_t)(*(vpDataBuff) | 0xFF00);
+      FLASH_ProgramHalfWord(dwWriteAdrr, FlashData);
     }
      FLASH_Lock();//Flash½âËø
     __set_PRIMASK(0);

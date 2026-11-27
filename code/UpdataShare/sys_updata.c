@@ -145,7 +145,13 @@ DOWNLOAD_ST FirmWareReadFrame(unsigned char *buffer,unsigned short usLen)
 
     res = f_open(&g_fd,DownloadPath,FA_READ);
 
-    if(res != FR_OK) return FILE_FORMAT_ERR;
+    /* P0-2: every early return inside the critical section must release it;
+       otherwise interrupts and the scheduler stay disabled forever. */
+    if(res != FR_OK)
+    {
+        taskEXIT_CRITICAL();
+        return FILE_FORMAT_ERR;
+    }
 
     if(cnt !=0)
     {
