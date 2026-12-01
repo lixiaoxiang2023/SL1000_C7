@@ -76,6 +76,14 @@ typedef struct
     void (*Task)(void);
     unsigned char cTaskNum;
 }CtrlCmdTdf;
+/* AI-FIX N-02: SubTaskCtrl 派发结果, 仅 DISPATCH_OK 才允许推进 byCmdCnt */
+typedef enum
+{
+    DISPATCH_OK = 0,        /* 已成功入队 */
+    DISPATCH_BUSY,          /* 目标槽位被占用, 未投递 */
+    DISPATCH_QUEUE_FULL,    /* xQueueSend 失败, 槽位已回滚至 FREE */
+    DISPATCH_NOT_FOUND      /* 命令码未命中命令表或表项非法(不可重试) */
+}DispatchResultTdf;
 
 
 CtrlCmdTdf  OldCmd[SubTaskNO] =
@@ -345,7 +353,6 @@ void SubTask1(void *pvParameters)
         if(xQueueReceive(g_Queue_SubTask[0], &Queuebuf, portMAX_DELAY) == pdPASS)
         {
             if(Queuebuf->Task != NULL)Queuebuf->Task();
-            Queuebuf->Cmd  = 0XFF;
             Queuebuf->Task = NULL;
             Queuebuf->cTaskNum = 0;
             g_stC7.stOut.byCmdisBusy[0] = 0;
@@ -354,6 +361,7 @@ void SubTask1(void *pvParameters)
                 g_stC7.stOut.stoutCmd.byCmdCnt = bySubTask1CmdCnt;
                 bCmdReturn = true;
             }
+            Queuebuf->Cmd  = 0XFF;      /* AI-FIX TS-003: 槽位清理完毕, 最后发布 FREE */
         }
     }
 }
@@ -374,9 +382,9 @@ void SubTask2(void *pvParameters)
         if(xQueueReceive(g_Queue_SubTask[1],&Queuebuf,portMAX_DELAY) == pdPASS)
         {
             if(Queuebuf->Task != NULL) Queuebuf->Task();
-            Queuebuf->Cmd  = 0XFF;
             Queuebuf->Task = NULL;
             g_stC7.stOut.byCmdisBusy[1] = 0;
+            Queuebuf->Cmd  = 0XFF;      /* AI-FIX TS-003: 槽位清理完毕, 最后发布 FREE */
         }
     }
 }
@@ -397,9 +405,9 @@ void SubTask3(void *pvParameters)
         if(xQueueReceive(g_Queue_SubTask[2],&Queuebuf,portMAX_DELAY) == pdPASS)
         {
             if(Queuebuf->Task != NULL) Queuebuf->Task();
-            Queuebuf->Cmd  = 0XFF;
             Queuebuf->Task = NULL;
             g_stC7.stOut.byCmdisBusy[2] = 0;
+            Queuebuf->Cmd  = 0XFF;      /* AI-FIX TS-003: 槽位清理完毕, 最后发布 FREE */
         }
     }
 }
@@ -420,9 +428,9 @@ void SubTask4(void *pvParameters)
         if(xQueueReceive(g_Queue_SubTask[3],&Queuebuf,portMAX_DELAY) == pdPASS)
         {
             if(Queuebuf->Task != NULL) Queuebuf->Task();
-            Queuebuf->Cmd  = 0XFF;
             Queuebuf->Task = NULL;
             g_stC7.stOut.byCmdisBusy[3] = 0;
+            Queuebuf->Cmd  = 0XFF;      /* AI-FIX TS-003: 槽位清理完毕, 最后发布 FREE */
         }
     }
 }
@@ -443,9 +451,9 @@ void SubTask5(void *pvParameters)
         if(xQueueReceive(g_Queue_SubTask[4],&Queuebuf,portMAX_DELAY) == pdPASS)
         {
             if(Queuebuf->Task != NULL) Queuebuf->Task();
-            Queuebuf->Cmd  = 0XFF;
             Queuebuf->Task = NULL;
             g_stC7.stOut.byCmdisBusy[4] = 0;
+            Queuebuf->Cmd  = 0XFF;      /* AI-FIX TS-003: 槽位清理完毕, 最后发布 FREE */
         }
     }
 }
@@ -458,9 +466,11 @@ void SubTask5(void *pvParameters)
 特殊算法：无
 注意事项：无
 ******************************************************************************/
-void SubTaskCtrl(u16  byCmd)
+DispatchResultTdf SubTaskCtrl(u16  byCmd)
 {
     CtrlCmdTdf* pCtrlCmd;
+    DispatchResultTdf eResult = DISPATCH_NOT_FOUND;   /* AI-FIX N-02: 默认未命中命令表 */
+
     while((OldCmd[0].Cmd == byCmd) || (OldCmd[1].Cmd == byCmd) || (OldCmd[2].Cmd == byCmd)
           || (OldCmd[3].Cmd == byCmd) || (OldCmd[4].Cmd == byCmd))
     {
@@ -480,7 +490,21 @@ void SubTaskCtrl(u16  byCmd)
                     bySubTask1CmdCnt = byCurCmdCnt;
                     memcpy(&OldCmd[0], &CtrlCmd[Count], sizeof(OldCmd[0]));
                     pCtrlCmd = &OldCmd[0];
-                    xQueueSend(g_Queue_SubTask[0], &pCtrlCmd, 0);
+                    if(xQueueSend(g_Queue_SubTask[0], &pCtrlCmd, 0) == pdPASS)
+                    {
+                        eResult = DISPATCH_OK;
+                    }
+                    else
+                    {
+                        /* AI-FIX N-02: 入队失败 -> 槽位回滚至 FREE 哨兵态, 不推进 byCmdCnt。
+                           字段顺序: 先清 Task / cTaskNum / byCmdisBusy, 最后发布 Cmd=0xFF, 与 TS-003 一致 */
+                        OldCmd[0].Task     = NULL;
+                        OldCmd[0].cTaskNum = 0;
+                        g_stC7.stOut.byCmdisBusy[0] = 0;
+                        bySubTask1Cmd = 0xFF;   /* 撤销本次快照, 避免残留 */
+                        OldCmd[0].Cmd      = 0xFF;
+                        eResult = DISPATCH_QUEUE_FULL;
+                    }
                 }
                 else
                 {
@@ -488,18 +512,35 @@ void SubTaskCtrl(u16  byCmd)
                        也必须重新开门。否则 bCmdReturn 停在 false, 门闸永久关闭,
                        后续所有命令被丢弃(与 N-01 同族的门闸锁死)。 */
                     bCmdReturn = true;
+                    eResult = DISPATCH_BUSY;    /* AI-FIX N-02: 未派发, 不得推进 byCmdCnt */
                 }
                 break;
             }
             else if(CtrlCmd[Count].cTaskNum == 1)
             {
-
                 if(OldCmd[1].Cmd == 0xff)
                 {
                     g_stC7.stOut.byCmdisBusy[1] = 1;
                     memcpy(&OldCmd[1], &CtrlCmd[Count], sizeof(OldCmd[1]));
                     pCtrlCmd = &OldCmd[1];
-                    xQueueSend(g_Queue_SubTask[1], &pCtrlCmd, 0);
+                    if(xQueueSend(g_Queue_SubTask[1], &pCtrlCmd, 0) == pdPASS)
+                    {
+                        eResult = DISPATCH_OK;
+                    }
+                    else
+                    {
+                        /* AI-FIX N-02: 入队失败 -> 槽位回滚至 FREE 哨兵态, 不推进 byCmdCnt。
+                           字段顺序: 先清 Task / cTaskNum / byCmdisBusy, 最后发布 Cmd=0xFF, 与 TS-003 一致 */
+                        OldCmd[1].Task     = NULL;
+                        OldCmd[1].cTaskNum = 0;
+                        g_stC7.stOut.byCmdisBusy[1] = 0;
+                        OldCmd[1].Cmd      = 0xFF;
+                        eResult = DISPATCH_QUEUE_FULL;
+                    }
+                }
+                else
+                {
+                    eResult = DISPATCH_BUSY;    /* AI-FIX N-02: 槽位被占用, 未派发 */
                 }
                 break;
             }
@@ -510,7 +551,24 @@ void SubTaskCtrl(u16  byCmd)
                     g_stC7.stOut.byCmdisBusy[2] = 1;
                     memcpy(&OldCmd[2], &CtrlCmd[Count], sizeof(OldCmd[2]));
                     pCtrlCmd = &OldCmd[2];
-                    xQueueSend(g_Queue_SubTask[2], &pCtrlCmd, 0);
+                    if(xQueueSend(g_Queue_SubTask[2], &pCtrlCmd, 0) == pdPASS)
+                    {
+                        eResult = DISPATCH_OK;
+                    }
+                    else
+                    {
+                        /* AI-FIX N-02: 入队失败 -> 槽位回滚至 FREE 哨兵态, 不推进 byCmdCnt。
+                           字段顺序: 先清 Task / cTaskNum / byCmdisBusy, 最后发布 Cmd=0xFF, 与 TS-003 一致 */
+                        OldCmd[2].Task     = NULL;
+                        OldCmd[2].cTaskNum = 0;
+                        g_stC7.stOut.byCmdisBusy[2] = 0;
+                        OldCmd[2].Cmd      = 0xFF;
+                        eResult = DISPATCH_QUEUE_FULL;
+                    }
+                }
+                else
+                {
+                    eResult = DISPATCH_BUSY;    /* AI-FIX N-02: 槽位被占用, 未派发 */
                 }
                 break;
             }
@@ -521,7 +579,24 @@ void SubTaskCtrl(u16  byCmd)
                     g_stC7.stOut.byCmdisBusy[3] = 1;
                     memcpy(&OldCmd[3], &CtrlCmd[Count], sizeof(OldCmd[3]));
                     pCtrlCmd = &OldCmd[3];
-                    xQueueSend(g_Queue_SubTask[3], &pCtrlCmd, 0);
+                    if(xQueueSend(g_Queue_SubTask[3], &pCtrlCmd, 0) == pdPASS)
+                    {
+                        eResult = DISPATCH_OK;
+                    }
+                    else
+                    {
+                        /* AI-FIX N-02: 入队失败 -> 槽位回滚至 FREE 哨兵态, 不推进 byCmdCnt。
+                           字段顺序: 先清 Task / cTaskNum / byCmdisBusy, 最后发布 Cmd=0xFF, 与 TS-003 一致 */
+                        OldCmd[3].Task     = NULL;
+                        OldCmd[3].cTaskNum = 0;
+                        g_stC7.stOut.byCmdisBusy[3] = 0;
+                        OldCmd[3].Cmd      = 0xFF;
+                        eResult = DISPATCH_QUEUE_FULL;
+                    }
+                }
+                else
+                {
+                    eResult = DISPATCH_BUSY;    /* AI-FIX N-02: 槽位被占用, 未派发 */
                 }
                 break;
             }
@@ -532,17 +607,36 @@ void SubTaskCtrl(u16  byCmd)
                     g_stC7.stOut.byCmdisBusy[4] = 1;
                     memcpy(&OldCmd[4], &CtrlCmd[Count], sizeof(OldCmd[4]));
                     pCtrlCmd = &OldCmd[4];
-                    xQueueSend(g_Queue_SubTask[4], &pCtrlCmd, 0);
+                    if(xQueueSend(g_Queue_SubTask[4], &pCtrlCmd, 0) == pdPASS)
+                    {
+                        eResult = DISPATCH_OK;
+                    }
+                    else
+                    {
+                        /* AI-FIX N-02: 入队失败 -> 槽位回滚至 FREE 哨兵态, 不推进 byCmdCnt。
+                           字段顺序: 先清 Task / cTaskNum / byCmdisBusy, 最后发布 Cmd=0xFF, 与 TS-003 一致 */
+                        OldCmd[4].Task     = NULL;
+                        OldCmd[4].cTaskNum = 0;
+                        g_stC7.stOut.byCmdisBusy[4] = 0;
+                        OldCmd[4].Cmd      = 0xFF;
+                        eResult = DISPATCH_QUEUE_FULL;
+                    }
+                }
+                else
+                {
+                    eResult = DISPATCH_BUSY;    /* AI-FIX N-02: 槽位被占用, 未派发 */
                 }
                 break;
             }
             else
             {
-                //系统忙
+                /* 系统忙: cTaskNum 非法表项, 属配置错误, 不可无限重试 */
+                eResult = DISPATCH_NOT_FOUND;
                 break;
             }
         }
     }
+    return eResult;
 }
 
 /******************************************************************************
@@ -556,6 +650,7 @@ void SubTaskCtrl(u16  byCmd)
 void MoveTask(void *pvParameters)
 {
     bool bDoCmd = false;
+    DispatchResultTdf eDispatch = DISPATCH_NOT_FOUND;   /* AI-FIX N-02: 本拍派发结果 */
     //int test = 0;
     RecoverTemp();
     vTaskDelay(3000);
@@ -599,12 +694,29 @@ void MoveTask(void *pvParameters)
                 if(byCurCmd == CtrlCmd[Count].Cmd)
                 {
                     bDoCmd = true;
-                    SubTaskCtrl(byCurCmd);
-                    if((CtrlCmd[Count].cTaskNum != 0) || (byCurCmd == CMD_C7_CAR_TO_OPC) 
-                    || (byCurCmd == CMD_C7_OPC_TO_DROP) || (byCurCmd == CMD_C7_FULL_OIL_RE) 
-                    || (byCurCmd == CMD_C7_RESE_TO_DROP))
+                    eDispatch = SubTaskCtrl(byCurCmd);   /* AI-FIX N-02: 取派发结果 */
+                    if(eDispatch == DISPATCH_OK)
                     {
+                        if((CtrlCmd[Count].cTaskNum != 0) || (byCurCmd == CMD_C7_CAR_TO_OPC) 
+                        || (byCurCmd == CMD_C7_OPC_TO_DROP) || (byCurCmd == CMD_C7_FULL_OIL_RE) 
+                        || (byCurCmd == CMD_C7_RESE_TO_DROP))
+                        {
+                            g_stC7.stOut.stoutCmd.byCmdCnt = byCurCmdCnt;
+                            bCmdReturn = true;
+                        }
+                    }
+                    else if(eDispatch == DISPATCH_NOT_FOUND)
+                    {
+                        /* 异常通道: 命令码已命中命令表却未派发, 按原有"非定义命令"
+                           通道推进计数并开门, 不得进入无限重试 */
                         g_stC7.stOut.stoutCmd.byCmdCnt = byCurCmdCnt;
+                        bCmdReturn = true;
+                    }
+                    else
+                    {
+                        /* AI-FIX N-02: DISPATCH_BUSY / DISPATCH_QUEUE_FULL
+                           未成功派发 -> 不推进 byCmdCnt(命令仍挂起), 仅重新开门,
+                           由下一轮 2ms 循环继续重试同一条命令 */
                         bCmdReturn = true;
                     }
                 }

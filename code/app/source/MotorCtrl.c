@@ -956,7 +956,7 @@ static int M4_Rest(uint32_t Steps)
         DevA3983->SetOp(M4, &BIT_GPIOB_IDR_IDR3, 0);//设置为C7光耦
         DevA3983->Write(M4, 1600, 1600, 2000, 2000, 10, 0, (M_STP |  M_CW | M_DIV8));
         DevA3983->Write(M4, 4900, 12000, 2000, 3000, 10, 0, (M_SEN |  M_CW | M_DIV8));
-#if 0
+#if 1
 	    if(ReadM4OpSta()==1)        
         {
             vTaskDelay(5);
@@ -994,7 +994,7 @@ static int M4_Rest(uint32_t Steps)
                 vTaskDelay(5);
                 DevA3983->Write(M4, 1500 + Steps, 1500 + Steps, 2000, 2000, 10, 0, (M_STP | M_CCW | M_DIV8));//移出
                 DevA3983->Write(M4, 1500 + Steps, 5000, 2000, 2000, 10, 0, (M_SEN | M_CW | M_DIV8));//重新找光耦
-#if 0
+#if 1
 			    if(ReadM4OpSta()==1)        
                 {
                     vTaskDelay(5);
@@ -1020,7 +1020,7 @@ static int M4_Rest(uint32_t Steps)
             if(ReadM4OpSta())  
             {
                 DevA3983->Write(M4, 1500 + Steps, 12000, 2000, 3000, 10, 0, (M_SEN | M_CW | M_DIV8));//直接复位
-#if 0
+#if 1
 			    if(ReadM4OpSta()==1)        
                 {
                     vTaskDelay(5);
@@ -1039,7 +1039,7 @@ static int M4_Rest(uint32_t Steps)
                 vTaskDelay(5);
                 DevA3983->Write(M4, 1500 + Steps, 1500 + Steps, 2000, 2000, 10, 0, (M_STP | M_CCW | M_DIV8));
                 DevA3983->Write(M4, 1500 + Steps, 6000, 2000, 2000, 10, 0, (M_SEN | M_CW | M_DIV8));
-#if 0
+#if 1
 			    if(ReadM4OpSta()==1)        
                 {
                     vTaskDelay(5);
